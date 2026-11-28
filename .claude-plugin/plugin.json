@@ -1,0 +1,6 @@
+{
+  "name": "chamadas",
+  "version": "0.2.0",
+  "description": "Painel com os MCPs e as Skills chamados na sessão corrente e o que foi enviado a cada um",
+  "types": "./types/index.d.ts"
+}

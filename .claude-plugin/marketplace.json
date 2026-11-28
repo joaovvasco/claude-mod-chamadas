@@ -1,0 +1,11 @@
+{
+  "name": "claude-mod-chamadas",
+  "owner": { "name": "joaovvasco" },
+  "plugins": [
+    {
+      "name": "chamadas",
+      "source": "./",
+      "description": "Painel com os MCPs e as Skills chamados na sessão corrente e o que foi enviado a cada um"
+    }
+  ]
+}
