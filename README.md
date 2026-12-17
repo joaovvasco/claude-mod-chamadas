@@ -1,9 +1,11 @@
 # Chamadas
 
-Mod do Claude Code que mostra, na sessão aberta, os MCPs e as Skills que foram chamados e o que foi enviado a cada um. MCPs e Skills ficam em abas separadas.
+Mod do Claude Code que mostra, na sessão aberta, os MCPs e as Skills que foram chamados e o que foi enviado a cada um, além dos agentes invocados. MCPs, Skills e Agentes ficam em abas separadas.
 
-- Acima da caixa de mensagem aparece uma barra como `3|20 MCPs · 4|10 Skills` (grupos|chamadas) e um ícone que abre e fecha o painel. `/chamadas` também abre o painel.
+- Acima da caixa de mensagem aparece uma barra como `3|20 MCPs · 4|10 Skills · 2|3 Agentes` (grupos|chamadas) e um ícone que abre e fecha o painel. `/chamadas` também abre o painel.
 - Cada chamada aberta tem dois blocos: **Requisição** (tipo, pedido, quando usar, mensagem do Claude e o que foi enviado) e **Resposta**.
+- Na aba **Agentes**, as chamadas ficam agrupadas por tipo de agente, com o prompt enviado, a resposta e o que o agente usou.
+- **Tokens:** nos agentes o valor é medido (entrada, saída e cache). Em MCPs e Skills é uma estimativa (`≈`), de cerca de 4 caracteres por token, sobre o que foi enviado e o que voltou. Não bate com o consumo total da sessão.
 - Senhas, tokens e chaves reconhecidos aparecem como `••••••`.
 - Tudo fica na máquina: o mod não envia nada para fora e não chama nenhuma IA.
 

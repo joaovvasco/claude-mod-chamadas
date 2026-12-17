@@ -1,4 +1,4 @@
-export type Tipo = 'mcp' | 'skill'
+export type Tipo = 'mcp' | 'skill' | 'agente'
 export type Situacao = 'andamento' | 'ok' | 'erro'
 export type Origem = 'voce' | 'claude' | 'subagente' | 'automatica'
 
@@ -15,6 +15,22 @@ export type Chamada = {
   duracao: number | null
   /** Existe uma linha desta chamada no chat principal. */
   noChat: boolean
+  /** Medidos no agente; estimados pelo tamanho no MCP e na skill. Ausente sem dado. */
+  tokens?: number
+  /** O subagente que fez esta chamada. */
+  agentId?: string
+  /** Na linha de um agente, o id dele. */
+  filho?: string
+  /** O agente roda em segundo plano. */
+  fundo?: boolean
+}
+
+/** Tokens medidos de um agente. */
+export type Consumo = {
+  entrada: number
+  saida: number
+  cacheGravado: number
+  cacheLido: number
 }
 
 /** Quem enviou o pedido: uma pessoa, ou um aviso, agendamento ou outra sessão. */
@@ -35,7 +51,14 @@ export type Contexto = {
 }
 
 /** `enviado`: parâmetros ou argumentos. `extra`: resposta do MCP ou instruções da skill. */
-export type Detalhe = { enviado: string; extra: string; caminho: string } & Contexto
+export type Detalhe = {
+  enviado: string
+  extra: string
+  caminho: string
+  consumo?: Consumo
+  /** A soma do que os turnos do agente informaram. */
+  medido?: Consumo
+} & Contexto
 
 export type Vista = {
   aba: Tipo

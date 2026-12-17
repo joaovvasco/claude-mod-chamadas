@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Chamada, Contexto, DeQuem, Detalhe, Origem, Vista } from '../types'
+import type { Chamada, Consumo, Contexto, DeQuem, Detalhe, Origem, Vista } from '../types'
 import { CIRCULO, CIRCULO_REALCE, ICONES } from './icones'
 import {
   classificar,
@@ -10,11 +10,13 @@ import {
   contextoNaConversa,
   daFerramenta,
   doHistorico,
+  estimar,
   INTERNOS,
   juntar,
   LIMITE_LISTA,
   mesmaSkill,
   novaSkill,
+  novoAgente,
   pedidoDe,
   seguro,
   trecho,
@@ -67,8 +69,16 @@ const SITUACOES: Record<Chamada['situacao'], string> = {
 const LADO_CIRCULO = 36
 const CONTORNO = '#8080804d'
 const CARTAO = '#80808024'
-const FUNDOS: Record<Vista['aba'], string> = { mcp: '#7f77dd40', skill: '#1d9e7540' }
-const TINTAS: Record<Vista['aba'], string> = { mcp: 'autoAccept', skill: 'planMode' }
+const FUNDOS: Record<Vista['aba'], string> = {
+  mcp: '#7f77dd40',
+  skill: '#1d9e7540',
+  agente: '#d85a3040',
+}
+const TINTAS: Record<Vista['aba'], string> = {
+  mcp: 'autoAccept',
+  skill: 'planMode',
+  agente: '#d85a30',
+}
 
 const lista = atom({ plugin: 'chamadas', key: 'lista' } as const, [], { shape: 'lista-1' })
 const sessao = atom({ plugin: 'chamadas', key: 'sessao' } as const, '', { shape: 'sessao-1' })
@@ -111,7 +121,11 @@ async function historico($: Motor): Promise<Registro[]> {
       if (uso.agentId === undefined) continue
       const doAgente = await $.session.messages({ agentId: uso.agentId })
       const tipo = seguro(String(uso.input.subagent_type ?? ''))
-      if (!('deny' in doAgente)) lidas.push(...doHistorico(doAgente, true, tipo))
+      if ('deny' in doAgente) continue
+      for (const um of doHistorico(doAgente, true, tipo)) {
+        um.chamada.agentId = uso.agentId
+        lidas.push(um)
+      }
     }
 
   return lidas
@@ -165,14 +179,25 @@ async function anotar($: Motor, registro: Registro) {
   }
 }
 
-async function concluir($: Motor, id: string, situacao: Chamada['situacao'], extra: string | null) {
+async function concluir(
+  $: Motor,
+  id: string,
+  situacao: Chamada['situacao'],
+  extra: string | null,
+  tokens = 0,
+) {
   try {
     const agora = await $.clock.now()
     if (extra !== null) await completar($, id, { extra })
     await update($, lista, antes =>
       antes.map(uma =>
         uma.id === id
-          ? { ...uma, situacao, duracao: uma.hora === null ? null : Math.max(0, agora - uma.hora) }
+          ? {
+              ...uma,
+              situacao,
+              duracao: uma.hora === null ? null : Math.max(0, agora - uma.hora),
+              ...(tokens > 0 ? { tokens: (uma.tokens ?? 0) + tokens } : {}),
+            }
           : uma,
       ),
     )
@@ -211,6 +236,58 @@ async function contextoAoVivo($: Motor, agentId: string | undefined): Promise<Co
     pedido: tarefas.get(agentId),
     agente: agentes.find(um => um.id === agentId)?.type,
   } as Contexto)
+}
+
+function totalDe(consumo: Consumo | undefined): number {
+  if (consumo === undefined) return 0
+
+  return consumo.entrada + consumo.saida + consumo.cacheGravado + consumo.cacheLido
+}
+
+type Uso = {
+  input_tokens: number
+  output_tokens: number
+  cache_creation_input_tokens: number
+  cache_read_input_tokens: number
+}
+
+function somar(usos: readonly Uso[], antes?: Consumo): Consumo {
+  return usos.reduce<Consumo>(
+    (soma, uso) => ({
+      entrada: soma.entrada + uso.input_tokens,
+      saida: soma.saida + uso.output_tokens,
+      cacheGravado: soma.cacheGravado + uso.cache_creation_input_tokens,
+      cacheLido: soma.cacheLido + uso.cache_read_input_tokens,
+    }),
+    antes ?? { entrada: 0, saida: 0, cacheGravado: 0, cacheLido: 0 },
+  )
+}
+
+async function linhaDoAgente($: Motor, agentId: string): Promise<Chamada | undefined> {
+  return (await read($, lista)).find(uma => uma.filho === agentId)
+}
+
+/** Atualiza o consumo do agente: o que o motor acumula dele, ou a soma dos turnos. */
+async function medir($: Motor, agentId: string, uso?: Uso) {
+  try {
+    const linha = await linhaDoAgente($, agentId)
+    if (linha === undefined) return
+    const { value } = await $.state.get({ ...detalhe, id: linha.id })
+    const agentes = await $.agent.list().catch(() => [])
+    const usos = agentes.find(um => um.id === agentId)?.usage
+    const vivo = usos === undefined ? undefined : somar(usos)
+    const medido = uso === undefined ? value?.medido : somar([uso], value?.medido)
+    const consumo = [value?.consumo, vivo, medido].reduce((maior, um) =>
+      totalDe(um) > totalDe(maior) ? um : maior,
+    )
+    if (consumo === undefined) return
+    await completar($, linha.id, { consumo, ...(medido === undefined ? {} : { medido }) })
+    await update($, lista, antes =>
+      antes.map(uma => (uma.id === linha.id ? { ...uma, tokens: totalDe(consumo) } : uma)),
+    )
+  } catch (falha) {
+    $.ui.log(`chamadas: ${String(falha)}`, { to: 'debug' })
+  }
 }
 
 /** Da conversa: a mensagem do Claude logo antes da chamada e, se não foi visto, o pedido. */
@@ -272,6 +349,41 @@ function gruposEChamadas(todas: readonly Chamada[], tipo: Vista['aba']): string 
   return `${new Set(doTipo.map(uma => uma.grupo)).size}|${doTipo.length}`
 }
 
+function milhar(numero: number): string {
+  return String(numero).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+function curto(numero: number): string {
+  return numero < 1000 ? String(numero) : `${(numero / 1000).toFixed(1).replace('.', ',')} mil`
+}
+
+/** Na linha: `48,2 mil tokens`; o `≈` marca o que é estimado. */
+function tokensDe(tipo: Chamada['tipo'], tokens: number | undefined): string {
+  if (tokens === undefined || tokens === 0) return ''
+
+  return `${tipo === 'agente' ? '' : '≈ '}${curto(tokens)} tokens`
+}
+
+/** Na linha aberta, com as partes medidas do agente. */
+function tokensAbertos(uma: Chamada, texto: Detalhe | undefined): string {
+  if (uma.tokens === undefined || uma.tokens === 0) return ''
+  if (uma.tipo !== 'agente') return `≈ ${milhar(uma.tokens)} (estimado)`
+  const c = texto?.consumo
+  if (c === undefined) return milhar(uma.tokens)
+
+  return `${milhar(uma.tokens)} (entrada ${milhar(c.entrada)} · saída ${milhar(c.saida)} · cache ${milhar(c.cacheGravado + c.cacheLido)})`
+}
+
+/** O que o agente chamou, como em `2 MCPs · 1 Skills`. */
+function usouDe(uma: Chamada, todas: readonly Chamada[]): string {
+  if (uma.filho === undefined) return ''
+  const dele = todas.filter(um => um.agentId === uma.filho)
+  const mcps = dele.filter(um => um.tipo === 'mcp').length
+  const skills = dele.filter(um => um.tipo === 'skill').length
+
+  return mcps + skills === 0 ? '' : `${mcps} MCPs · ${skills} Skills`
+}
+
 function relogio(hora: number | null): string {
   if (hora === null) return '--:--'
   const quando = new Date(hora)
@@ -288,7 +400,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'chamadas',
-      description: 'Mostra os MCPs e as Skills chamados nesta sessão',
+      description: 'Mostra os MCPs, as Skills e os agentes chamados nesta sessão',
     })
     const saiu = await next(e)
     await preparar($, true)
@@ -322,6 +434,68 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('agent.spawn', async ($, e, next) => {
+    const id = e.tool_use_id === '' ? '' : e.tool_use_id
+    let registro: Registro | null = null
+    try {
+      await preparar($)
+      const hora = await $.clock.now()
+      registro = novoAgente(
+        {
+          id: id === '' ? `agente-${hora}-${(contagem += 1)}` : id,
+          origem: e.parentAgentId === undefined ? 'claude' : 'subagente',
+          hora,
+          noChat: id !== '' && e.parentAgentId === undefined,
+        },
+        {
+          tipo: e.subagentType,
+          descricao: e.description,
+          prompt: e.prompt,
+          fundo: e.background,
+          filho: undefined,
+        },
+      )
+      if (e.parentAgentId !== undefined) registro.chamada.agentId = e.parentAgentId
+      Object.assign(registro.detalhe, await contextoAoVivo($, e.parentAgentId))
+      // Um fluxo de trabalho usa a mesma chamada em vários agentes.
+      const repetida = (await read($, lista)).some(uma => uma.id === registro?.chamada.id)
+      if (repetida) registro.chamada.id = `agente-${hora}-${(contagem += 1)}`
+      await anotar($, registro)
+    } catch (falha) {
+      $.ui.log(`chamadas: ${String(falha)}`, { to: 'debug' })
+    }
+    const saiu = await next(e)
+    if (registro === null) return saiu
+    const { id: linha } = registro.chamada
+    if (saiu.deny !== undefined) await concluir($, linha, 'erro', seguro(saiu.deny))
+    else if (saiu.agentId !== undefined) {
+      const filho = saiu.agentId
+      await update($, lista, antes =>
+        antes.map(uma => (uma.id === linha ? { ...uma, filho } : uma)),
+      )
+    }
+    await lerConversa($, linha, e.parentAgentId)
+
+    return saiu
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const { agentId } = e
+    if (agentId === undefined) return next(e)
+    try {
+      const linha = await linhaDoAgente($, agentId)
+      if (linha !== undefined) {
+        const situacao = e.reason === 'answer' ? 'ok' : 'erro'
+        await concluir($, linha.id, situacao, seguro(e.answer))
+        await medir($, agentId, e.usage)
+      }
+    } catch (falha) {
+      $.ui.log(`chamadas: ${String(falha)}`, { to: 'debug' })
+    }
+
+    return next(e)
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       await preparar($)
@@ -334,6 +508,11 @@ export const register: Register = on => {
       pedidoAtual = daFila ?? (lido === null ? null : { texto: lido.texto })
       if (naFila >= 0) fila = fila.slice(naFila + 1)
     } else {
+      await update($, lista, antes =>
+        antes.map(uma =>
+          uma.filho === e.agentId ? { ...uma, situacao: 'andamento' as const } : uma,
+        ),
+      )
       const tarefa = trecho(e.text)
       if (tarefa !== '') tarefas.set(e.agentId, tarefa)
     }
@@ -363,6 +542,10 @@ export const register: Register = on => {
         noChat: agentId === undefined,
       })
       if (registro !== null) {
+        if (agentId !== undefined) {
+          registro.chamada.agentId = agentId
+          await medir($, agentId)
+        }
         Object.assign(registro.detalhe, await contextoAoVivo($, agentId))
         await anotar($, registro)
       }
@@ -377,7 +560,9 @@ export const register: Register = on => {
       const resposta = seguro(recusa ?? saiu.text ?? '')
       const falhou = recusa !== undefined || saiu.isError === true
       // Na skill, o extra são as instruções; só a falha ocupa o lugar delas.
-      await concluir($, id, falhou ? 'erro' : 'ok', ehSkill && !falhou ? null : resposta)
+      // Na skill, o que pesa são as instruções, somadas quando elas carregam.
+      const peso = ehSkill ? 0 : estimar(recusa ?? saiu.text ?? '')
+      await concluir($, id, falhou ? 'erro' : 'ok', ehSkill && !falhou ? null : resposta, peso)
 
       return saiu
     } catch (falha) {
@@ -401,6 +586,12 @@ export const register: Register = on => {
       const dona = emCurso.find(uma => mesmaSkill(uma.skill, e.skill))
       if (dona !== undefined) {
         await completar($, dona.id, { extra, caminho, ...comValor({ quandoUsar }) })
+        const peso = estimar(saiu.text)
+        await update($, lista, antes =>
+          antes.map(uma =>
+            uma.id === dona.id ? { ...uma, tokens: (uma.tokens ?? 0) + peso } : uma,
+          ),
+        )
 
         return saiu
       }
@@ -419,6 +610,7 @@ export const register: Register = on => {
         sua?.args ?? '',
       )
       registro.chamada.situacao = 'ok'
+      registro.chamada.tokens = (registro.chamada.tokens ?? 0) + estimar(saiu.text)
       const digitado = sua === null ? '' : trecho(`/${sua.nome} ${sua.args}`)
       registro.detalhe = {
         ...registro.detalhe,
@@ -452,7 +644,7 @@ export const register: Register = on => {
     return (
       <Box justifyContent="flex-end" alignItems="center" gap={1}>
         <Text dimColor>
-          {`${gruposEChamadas(todas, 'mcp')} MCPs · ${gruposEChamadas(todas, 'skill')} Skills`}
+          {`${gruposEChamadas(todas, 'mcp')} MCPs · ${gruposEChamadas(todas, 'skill')} Skills · ${gruposEChamadas(todas, 'agente')} Agentes`}
         </Text>
         {desktop === undefined ? (
           <Button key="abrir-painel" plain label="Chamadas" onPress={() => alternarPainel($)} />
@@ -497,6 +689,7 @@ export const register: Register = on => {
           <Box alignItems="center" gap="md">
             {resumoDe('mcp', 'MCPs')}
             {resumoDe('skill', 'Skills')}
+            {resumoDe('agente', 'Agentes')}
           </Box>
           {ultima !== undefined && (
             <Text size="caption" dimColor wrap="truncate-end">
@@ -508,6 +701,7 @@ export const register: Register = on => {
       )
     }
     const ehMcp = v.aba === 'mcp'
+    const ehAgente = v.aba === 'agente'
     const daAba = todas.filter(uma => uma.tipo === v.aba)
     const busca = v.filtro.trim().toLowerCase()
     const enviados =
@@ -566,7 +760,7 @@ export const register: Register = on => {
     )
     const campo = (
       <Input
-        key={ehMcp ? 'filtro-mcp' : 'filtro-skill'}
+        key={`filtro-${v.aba}`}
         placeholder="Filtrar por nome ou conteúdo"
         submitLabel="filtrar"
         onInput={filtrar}
@@ -574,7 +768,13 @@ export const register: Register = on => {
       />
     )
 
-    const nomeDoEnviado = ehMcp ? 'Parâmetros' : 'Argumentos'
+    const nomeDoEnviado = ehMcp ? 'Parâmetros' : ehAgente ? 'Prompt enviado' : 'Argumentos'
+    const comTokens = (uma: Chamada): [string, string][] => {
+      const linhasDele = linhasDe(uma, texto)
+      const tokens = tokensAbertos(uma, texto)
+
+      return tokens === '' ? linhasDele : [...linhasDele, ['Tokens', tokens]]
+    }
     const detalhes = (uma: Chamada) => {
       const enviado = texto?.enviado ?? ''
       const extra = texto?.extra ?? ''
@@ -582,7 +782,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
           <Text bold>Requisição</Text>
-          {linhasDe(uma, texto).map(([nome, valor]) => (
+          {comTokens(uma).map(([nome, valor]) => (
             <Box flexDirection="column">
               <Text dimColor>{nome}</Text>
               <Box paddingLeft={2}>
@@ -592,6 +792,7 @@ export const register: Register = on => {
           ))}
           <Text dimColor>{nomeDoEnviado}</Text>
           <Code source={enviado} {...(ehMcp ? { language: 'json' } : {})} />
+          {usouDe(uma, todas) !== '' && <Text dimColor>{`Usou: ${usouDe(uma, todas)}`}</Text>}
           {v.mostraExtra && (
             <Box flexDirection="column" marginTop={1}>
               <Text bold>Resposta</Text>
@@ -621,13 +822,16 @@ export const register: Register = on => {
       }))
     const estaFechado = (grupo: string) =>
       busca === '' && (grupo === INTERNOS) !== v.alternados.includes(`${v.aba}:${grupo}`)
-    const contagemDe = `${grupos.length} ${ehMcp ? 'grupos' : 'skills'} · ${achadas.length} chamadas${erros > 0 ? ` · ${erros} com erro` : ''}${busca === '' ? '' : ` · filtro: ${v.filtro.trim()}`}${achadas.length > visiveis.length ? ` · mostrando as últimas ${visiveis.length}` : ''}`
+    const gasto = achadas.reduce((soma, uma) => soma + (uma.tokens ?? 0), 0)
+    const contagemDe = `${grupos.length} ${ehMcp ? 'grupos' : ehAgente ? 'tipos' : 'skills'} · ${achadas.length} chamadas${erros > 0 ? ` · ${erros} com erro` : ''}${gasto > 0 ? ` · ${tokensDe(v.aba, gasto)}` : ''}${busca === '' ? '' : ` · filtro: ${v.filtro.trim()}`}${achadas.length > visiveis.length ? ` · mostrando as últimas ${visiveis.length}` : ''}`
     const vazio =
       busca !== ''
         ? 'Nenhuma chamada corresponde ao filtro.'
         : ehMcp
           ? 'Nenhum MCP chamado nesta sessão.'
-          : 'Nenhuma skill chamada nesta sessão.'
+          : ehAgente
+            ? 'Nenhum agente invocado nesta sessão.'
+            : 'Nenhuma skill chamada nesta sessão.'
 
     if (Svg !== undefined) {
       const icone = (nome: keyof typeof ICONES, alt: string, lado = 16) => (
@@ -652,7 +856,7 @@ export const register: Register = on => {
       const aba = (tipo: Vista['aba'], nome: string) => (
         <Box
           flexGrow={1}
-          width="50%"
+          width="33%"
           justifyContent="center"
           alignItems="center"
           gap="sm"
@@ -708,6 +912,7 @@ export const register: Register = on => {
           <Box flexDirection="row" marginBottom="md">
             {aba('mcp', 'MCPs')}
             {aba('skill', 'Skills')}
+            {aba('agente', 'Agentes')}
           </Box>
           {campo}
           <Box marginY="sm">
@@ -781,7 +986,19 @@ export const register: Register = on => {
                             subagente
                           </Text>
                         )}
-                        {ehMcp && uma.duracao !== null && (
+                        {uma.fundo === true && (
+                          <Text size="caption" dimColor>
+                            segundo plano
+                          </Text>
+                        )}
+                        {tokensDe(uma.tipo, uma.tokens) !== '' && (
+                          <Box flexShrink={0}>
+                            <Text dimColor tabular>
+                              {tokensDe(uma.tipo, uma.tokens)}
+                            </Text>
+                          </Box>
+                        )}
+                        {(ehMcp || ehAgente) && uma.duracao !== null && (
                           <Box flexShrink={0}>
                             <Text dimColor tabular>
                               {tempo(uma.duracao)}
@@ -807,7 +1024,7 @@ export const register: Register = on => {
                             'requisicao',
                             'Requisição',
                             [
-                              ...linhasDe(uma, texto).map(([nome, valor]) =>
+                              ...comTokens(uma).map(([nome, valor]) =>
                                 linhaDoBloco(nome, <Text size="footnote">{valor}</Text>),
                               ),
                               linhaDoBloco(
@@ -816,6 +1033,8 @@ export const register: Register = on => {
                                   {texto?.enviado ?? ''}
                                 </Text>,
                               ),
+                              usouDe(uma, todas) !== '' &&
+                                linhaDoBloco('Usou', <Text size="footnote">{usouDe(uma, todas)}</Text>),
                             ],
                           )}
                           {v.mostraExtra &&
@@ -853,8 +1072,14 @@ export const register: Register = on => {
           <Button
             key="aba-skill"
             label={`Skills (${quantas('skill')})`}
-            variant={ehMcp ? 'secondary' : 'primary'}
+            variant={v.aba === 'skill' ? 'primary' : 'secondary'}
             onPress={() => abrirAba('skill')}
+          />
+          <Button
+            key="aba-agente"
+            label={`Agentes (${quantas('agente')})`}
+            variant={ehAgente ? 'primary' : 'secondary'}
+            onPress={() => abrirAba('agente')}
           />
         </Box>
         {campo}
@@ -891,7 +1116,7 @@ export const register: Register = on => {
                       {uma.situacao === 'ok' && <Text color="success">{'✓ '}</Text>}
                       <Text>{ehMcp ? uma.nome : ORIGENS[uma.origem]}</Text>
                       <Text dimColor>
-                        {`${uma.resumo === '' ? '' : `  ${uma.resumo}`}${ehMcp && uma.origem === 'subagente' ? '  subagente' : ''}${ehMcp && uma.duracao !== null ? `  ${tempo(uma.duracao)}` : ''}`}
+                        {`${uma.resumo === '' ? '' : `  ${uma.resumo}`}${ehMcp && uma.origem === 'subagente' ? '  subagente' : ''}${uma.fundo === true ? '  segundo plano' : ''}${tokensDe(uma.tipo, uma.tokens) === '' ? '' : `  ${tokensDe(uma.tipo, uma.tokens)}`}${(ehMcp || ehAgente) && uma.duracao !== null ? `  ${tempo(uma.duracao)}` : ''}`}
                       </Text>
                     </Button>
                     {aberta?.id === uma.id && detalhes(uma)}

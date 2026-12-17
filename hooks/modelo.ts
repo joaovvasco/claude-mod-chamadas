@@ -180,8 +180,41 @@ export function novaSkill(base: Base, skill: string, args: unknown): Registro {
       resumo: enviado === SEM_ARGUMENTOS ? 'sem argumentos' : umaLinha(enviado),
       situacao: 'andamento',
       duracao: null,
+      tokens: enviado === SEM_ARGUMENTOS ? 0 : estimar(enviado),
     },
     detalhe: { enviado, extra: '', caminho: '' },
+  }
+}
+
+/** Estimativa: cerca de 4 caracteres por token. */
+export function estimar(texto: string): number {
+  return Math.ceil(texto.length / 4)
+}
+
+type Tarefa = {
+  tipo: string
+  descricao: string
+  prompt: string
+  fundo: boolean
+  filho: string | undefined
+}
+
+export function novoAgente(base: Base, tarefa: Tarefa): Registro {
+  const nome = umaLinha(tarefa.descricao) || 'agente'
+
+  return {
+    chamada: {
+      ...base,
+      tipo: 'agente',
+      grupo: umaLinha(tarefa.tipo) || 'agente',
+      nome,
+      resumo: nome,
+      situacao: 'andamento',
+      duracao: null,
+      ...(tarefa.filho === undefined ? {} : { filho: tarefa.filho }),
+      ...(tarefa.fundo ? { fundo: true } : {}),
+    },
+    detalhe: { enviado: seguro(tarefa.prompt), extra: '', caminho: '' },
   }
 }
 
@@ -204,6 +237,7 @@ export function daFerramenta(
       resumo: resumir(args),
       situacao: 'andamento',
       duracao: null,
+      tokens: estimar(JSON.stringify(args)),
     },
     detalhe: { enviado: paraTexto(args), extra: '', caminho: '' },
   }
@@ -273,7 +307,10 @@ export function doHistorico(
         Object.assign(alvo.detalhe, conversa.contexto())
         lidas.push(alvo)
       }
-      if (alvo !== undefined) alvo.detalhe = { ...alvo.detalhe, extra: seguro(mensagem.text), caminho }
+      if (alvo !== undefined) {
+        alvo.detalhe = { ...alvo.detalhe, extra: seguro(mensagem.text), caminho }
+        alvo.chamada.tokens = (alvo.chamada.tokens ?? 0) + estimar(mensagem.text)
+      }
     }
     if (mensagem.role === 'user') {
       const comando = /<command-name>\/?([^<]+)<\/command-name>/.exec(mensagem.text)?.[1]?.trim()
@@ -281,17 +318,40 @@ export function doHistorico(
       barra = comando === undefined ? null : { nome: comando, args }
     }
     for (const uso of mensagem.toolUses) {
-      const registro = daFerramenta(uso.tool, uso.input, {
+      const base: Base = {
         id: uso.tool_use_id,
         origem: ehSubagente ? 'subagente' : 'claude',
         hora: null,
         noChat: !ehSubagente,
-      })
+      }
+      if (uso.tool === 'Agent') {
+        const fundo = uso.input.run_in_background === true
+        const agenteLido = novoAgente(base, {
+          tipo: String(uso.input.subagent_type ?? 'general-purpose'),
+          descricao: String(uso.input.description ?? ''),
+          prompt: String(uso.input.prompt ?? ''),
+          fundo,
+          filho: uso.agentId,
+        })
+        Object.assign(agenteLido.detalhe, conversa.contexto())
+        agenteLido.chamada.situacao = uso.isError
+          ? 'erro'
+          : uso.text === undefined
+            ? 'andamento'
+            : 'ok'
+        // Em segundo plano, o texto da ferramenta é só o aviso de início.
+        if (!fundo) agenteLido.detalhe.extra = seguro(uso.text ?? '')
+        lidas.push(agenteLido)
+        continue
+      }
+      const registro = daFerramenta(uso.tool, uso.input, base)
       if (registro === null) continue
       Object.assign(registro.detalhe, conversa.contexto())
       registro.chamada.situacao = uso.isError ? 'erro' : uso.text === undefined ? 'andamento' : 'ok'
-      if (registro.chamada.tipo === 'mcp') registro.detalhe.extra = seguro(uso.text ?? '')
-      else if (!uso.isError) esperando.push(registro)
+      if (registro.chamada.tipo === 'mcp') {
+        registro.detalhe.extra = seguro(uso.text ?? '')
+        registro.chamada.tokens = (registro.chamada.tokens ?? 0) + estimar(uso.text ?? '')
+      } else if (!uso.isError) esperando.push(registro)
       lidas.push(registro)
     }
   })

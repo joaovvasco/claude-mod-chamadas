@@ -8,16 +8,21 @@ const TOMADA =
 const LIVRO =
   '<path d="M3 19a9 9 0 0 1 9 0 9 9 0 0 1 9 0M3 6a9 9 0 0 1 9 0 9 9 0 0 1 9 0M3 6v13M12 6v13M21 6v13"/>'
 
-/** Círculo dividido ao meio: tomada do MCP à esquerda, livro da skill à direita. */
+const ROBO =
+  '<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 4v4M9 13h.01M15 13h.01M9 16h6"/>'
+
+/** Círculo em três: tomada do MCP, livro da skill e robô do agente. */
 function circulo(fundo: number, traco: number): string {
   return [
     '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round">',
-    `<path d="M32 3A29 29 0 0 0 32 61Z" fill="#7f77dd" fill-opacity="${fundo}"/>`,
-    `<path d="M32 3A29 29 0 0 1 32 61Z" fill="#1d9e75" fill-opacity="${fundo}"/>`,
+    `<path d="M32 32V3A29 29 0 0 1 57.1 46.5Z" fill="#1d9e75" fill-opacity="${fundo}"/>`,
+    `<path d="M32 32L57.1 46.5A29 29 0 0 1 6.9 46.5Z" fill="#d85a30" fill-opacity="${fundo}"/>`,
+    `<path d="M32 32L6.9 46.5A29 29 0 0 1 32 3Z" fill="#7f77dd" fill-opacity="${fundo}"/>`,
     `<circle cx="32" cy="32" r="29" stroke="currentColor" stroke-opacity="${traco}" stroke-width="2"/>`,
-    `<path d="M32 3V61" stroke="currentColor" stroke-opacity="${traco}" stroke-width="2"/>`,
-    `<g transform="translate(6.5 21) scale(.92)" stroke="#9089ec" stroke-width="2.3">${TOMADA}</g>`,
-    `<g transform="translate(35 20.5) scale(.9)" stroke="#2aad84" stroke-width="2.3">${LIVRO}</g>`,
+    `<path d="M32 32V3M32 32L57.1 46.5M32 32L6.9 46.5" stroke="currentColor" stroke-opacity="${traco}" stroke-width="2"/>`,
+    `<g transform="translate(10 14) scale(.72)" stroke="#9089ec" stroke-width="2.6">${TOMADA}</g>`,
+    `<g transform="translate(36.5 14) scale(.72)" stroke="#2aad84" stroke-width="2.6">${LIVRO}</g>`,
+    `<g transform="translate(23 37) scale(.75)" stroke="#e8774f" stroke-width="2.6">${ROBO}</g>`,
     '</svg>',
   ].join('')
 }
@@ -33,6 +38,7 @@ const AMARELO = '#e0a020'
 export const ICONES = {
   mcp: desenho(TOMADA),
   skill: desenho(LIVRO),
+  agente: desenho(ROBO),
   aberto: desenho('<path d="M6 9l6 6 6-6"/>'),
   fechado: desenho('<path d="M9 6l6 6-6 6"/>'),
   requisicao: desenho('<path d="M17 7L7 17M8 7h9v9"/>'),

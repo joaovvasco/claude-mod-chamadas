@@ -318,7 +318,7 @@ test('no app desktop há ícones de aba, de grupo e de situação', async ($, on
 
   const ui = await $.ui.mount({ ...PAINEL, surface: 'desktop' })
   const icones = (await ui.findAll({ type: 'Svg' })).map(um => um.props.alt)
-  expect(icones).toEqual(['MCPs', 'Skills', 'Grupo aberto', 'concluída', 'erro'])
+  expect(icones).toEqual(['MCPs', 'Skills', 'Agentes', 'Grupo aberto', 'concluída', 'erro'])
   await ui.unmount()
 })
 
@@ -383,7 +383,7 @@ test('no app desktop o círculo inteiro é o botão, sem rótulo nem moldura', a
   const desenho = await ui.find({ type: 'Svg' })
   expect(desenho?.props.alt).toBe('Abrir ou fechar o painel de chamadas')
   expect((await ui.findAll({ type: 'Button' })).length).toBe(0)
-  expect((await ui.find({ type: 'Text', text: /^0\|0 MCPs · 0\|0 Skills$/ })) === undefined).toBe(false)
+  expect((await ui.find({ type: 'Text', text: /^0\|0 MCPs · 0\|0 Skills · 0\|0 Agentes$/ })) === undefined).toBe(false)
 
   // O mouse por cima realça o círculo; ao sair, ele volta.
   await ui.pointer({ type: 'enter', x: 1, y: 1 })
@@ -415,7 +415,7 @@ for (const surface of ['terminal', 'vscode', 'mobile'] as const)
     const botao = await ui.find({ key: 'abrir-painel' })
     expect(desenho).toBeUndefined()
     expect(botao?.text).toBe('Chamadas')
-    expect((await ui.find({ type: 'Text', text: /^0\|0 MCPs · 0\|0 Skills$/ })) === undefined).toBe(false)
+    expect((await ui.find({ type: 'Text', text: /^0\|0 MCPs · 0\|0 Skills · 0\|0 Agentes$/ })) === undefined).toBe(false)
     await ui.press({ key: 'abrir-painel' })
     expect(mundo.aberturas).toEqual(['inteiro'])
     expect((await ui.find({ key: 'abrir-painel' })) === undefined).toBe(false)
@@ -689,7 +689,7 @@ test('a barra mostra grupos|chamadas de cada tipo, em todas as superfícies', as
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...FAIXA, surface })
     const achado = await ui.find({ type: 'Text', text: /MCPs/ })
-    expect(achado?.text).toBe('3|5 MCPs · 2|3 Skills')
+    expect(achado?.text).toBe('3|5 MCPs · 2|3 Skills · 0|0 Agentes')
     await ui.unmount()
   }
 })
@@ -759,5 +759,83 @@ test('sem chamadas, o painel diz isso', async ($, on) => {
   motor(on)
   const ui = await $.ui.mount({ ...PAINEL, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /Nenhum MCP chamado/ })) === undefined).toBe(false)
+  await ui.unmount()
+})
+
+const CONSUMO = {
+  model: 'm',
+  input_tokens: 3_100,
+  output_tokens: 2_400,
+  cache_creation_input_tokens: 9_700,
+  cache_read_input_tokens: 33_000,
+}
+
+function agentes(on: On) {
+  on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+}
+
+const PEDIR = {
+  tool_use_id: 'u1',
+  prompt: 'Mapeie o mod',
+  description: 'Mapear o mod',
+  subagentType: 'search',
+  background: true,
+} as const
+
+const FIM = {
+  answer: 'mapeado',
+  durationMs: 1,
+  isAborted: false,
+  turnId: 't1',
+  agentId: 'a1',
+  reason: 'answer',
+  usage: CONSUMO,
+} as const
+
+test('o agente entra na aba Agentes, com os tokens medidos ao terminar', async ($, on) => {
+  motor(on)
+  agentes(on)
+  await $.session.start(INICIO)
+  await $.agent.spawn(PEDIR as never)
+  await $.tool.call({ tool: 'mcp__servidor__buscar', agentId: 'a1' } as never)
+
+  const ui = await $.ui.mount({ ...PAINEL, surface: 'desktop' })
+  await ui.press({ key: 'aba-agente' })
+  expect(await linhas(ui)).toEqual(['linha:0:agente'])
+  expect((await ui.find({ type: 'Text', text: /segundo plano/ })) === undefined).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /48,2 mil/ })).toBeUndefined()
+
+  await $.turn.complete(FIM as never)
+  await ui.press({ key: 'linha:0:agente' })
+  const textos = (await ui.findAll({ type: 'Text' } as never)).map(um => um.text ?? '')
+  expect(textos.includes('48,2 mil tokens')).toBe(true)
+  expect(textos.includes('48.200 (entrada 3.100 · saída 2.400 · cache 42.700)')).toBe(true)
+  expect(textos.includes('1 MCPs · 0 Skills')).toBe(true)
+  await ui.press({ key: 'extra' })
+  expect(await monos(ui)).toEqual(['Mapeie o mod', 'mapeado'])
+  await ui.unmount()
+})
+
+test('agente que termina em erro aparece como erro', async ($, on) => {
+  motor(on)
+  agentes(on)
+  await $.session.start(INICIO)
+  await $.agent.spawn(PEDIR as never)
+  await $.turn.complete({ ...FIM, reason: 'error' } as never)
+
+  const ui = await $.ui.mount({ ...PAINEL, surface: 'desktop' })
+  await ui.press({ key: 'aba-agente' })
+  expect((await ui.find({ type: 'Text', text: /1 com erro/ })) === undefined).toBe(false)
+  await ui.unmount()
+})
+
+test('a chamada de MCP mostra os tokens estimados', async ($, on) => {
+  motor(on)
+  await $.session.start(INICIO)
+  await $.tool.call({ tool: 'mcp__servidor__buscar', termo: 'lua' } as never)
+
+  const ui = await $.ui.mount({ ...PAINEL, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /≈ \d+ tokens/ })) === undefined).toBe(false)
   await ui.unmount()
 })
